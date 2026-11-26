@@ -41,9 +41,13 @@
 
           it.fill(Color::BLACK);
 
-          // ---------- album art (Sendspin ALBUM image), inscribed square ----------
+          // ---------- album art (Sendspin ALBUM image, or the followed HA player's
+          // entity_picture in follow mode), inscribed square ----------
           const int art = (int) (S * 0.65f);
-          if (id(sendspin_album_art_valid)) {
+          const bool follow = !id(np_follow).empty();
+          if (follow && id(np_ha_art_valid)) {
+            it.image(cx, cy, id(np_ha_art), ImageAlign::CENTER);
+          } else if (!follow && id(sendspin_album_art_valid)) {
             it.image(cx, cy, id(sendspin_album_art), ImageAlign::CENTER);
           } else {
             // No artwork from the server: draw a music note so it is obvious that

@@ -59,6 +59,12 @@ substitutions:
   # how long the page lingers after a pause ("Now Playing Linger" number entity)
   np_linger_seconds: "30"
   albumsize: "156x156" # Sendspin artwork size, matches the page layout
+  # Now playing follow mode (now_playing.yaml): the first-boot value of the
+  # "Now Playing Follow Entity" text, a HA media_player to mirror instead of
+  # joining a Music Assistant group; empty = Sendspin group. Change it at runtime
+  # from the device page in HA (the ball reboots to apply it).
+  np_follow_entity: ""
+  np_ha_base_url: "http://homeassistant.local:8123" # HA address the ball can reach (follow-mode artwork)
 
   # USE ONLINE OR LOCAL MODEL AND WALLPAPER IMAGES, IMAGES SHOULD BE PLACED IN: homeassistant/www/images/
   imagepath: "https://github.com/jeromecornet/xiaozhi-esphome/raw/main/images"

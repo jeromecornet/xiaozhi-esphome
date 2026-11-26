@@ -9,9 +9,142 @@
 # Transport controls go through the Sendspin controller (they reach Music
 # Assistant directly, which works even when the HA entity is a group member).
 #
+# Follow mode (no group): set the "Now Playing Follow Entity" text (device page in
+# HA, like a Wi-Fi setting) to a Home Assistant media_player, e.g.
+# media_player.kitchen_speaker_2. The ball then mirrors that entity instead of the
+# Sendspin group: state/title/artist/entity_picture are HA state subscriptions,
+# the artwork is downloaded from ${np_ha_base_url} + entity_picture, and the
+# controls call media_player.* actions on it. Leave the text empty for the Sendspin
+# group mode above. The subscriptions are made once at boot, so a new value
+# reboots the ball (ESPHome only sends HA its subscriptions when the API connects).
+# Limitation: HA does not send an attribute that disappears, so a track without
+# artwork keeps the previous artwork.
+#
 # Layout: see display_pages-now_playing.yaml
 
+substitutions:
+  # empty = Sendspin group mode; this is only the first-boot value of the text
+  np_follow_entity: ""
+  # HA address the ball can reach; entity_picture is a path with its own token
+  np_ha_base_url: "http://homeassistant.local:8123"
+
+esphome:
+  on_boot:
+    # after every component has restored its state (the text below included)
+    - priority: -100
+      then:
+        - lambda: |-
+            std::string e = id(np_follow_text).state;
+            const size_t b = e.find_first_not_of(" \t\r\n");
+            e = (b == std::string::npos) ? "" : e.substr(b, e.find_last_not_of(" \t\r\n") - b + 1);
+            id(np_follow) = e;
+            id(np_follow_booted) = true;
+            if (e.empty()) {
+              ESP_LOGI("np", "now playing source: Sendspin group");
+              return;
+            }
+            ESP_LOGI("np", "now playing source: follow %s", e.c_str());
+            auto *api = api::global_api_server;
+            using Cb = std::function<void(StringRef)>;
+            api->subscribe_home_assistant_state(e, optional<std::string>(), Cb([](StringRef s) {
+              id(np_ha_state) = std::string(s.c_str(), s.size());
+            }));
+            api->subscribe_home_assistant_state(e, optional<std::string>(std::string("media_title")), Cb([](StringRef s) {
+              id(np_ha_title) = std::string(s.c_str(), s.size());
+            }));
+            api->subscribe_home_assistant_state(e, optional<std::string>(std::string("media_artist")), Cb([](StringRef s) {
+              id(np_ha_artist) = std::string(s.c_str(), s.size());
+            }));
+            api->subscribe_home_assistant_state(e, optional<std::string>(std::string("entity_picture")), Cb([](StringRef s) {
+              const std::string p(s.c_str(), s.size());
+              if (p == id(np_ha_picture))
+                return;
+              id(np_ha_picture) = p;
+              if (p.empty() || p == "None") {
+                id(np_ha_art_valid) = false;
+                return;
+              }
+              // the previous artwork stays on screen until the new one is decoded
+              const std::string url = (p.rfind("http", 0) == 0) ? p : std::string("${np_ha_base_url}") + p;
+              id(np_ha_art).set_url(url);
+              id(np_ha_art).update();
+            }));
+
+text:
+  - platform: template
+    name: "Now Playing Follow Entity"
+    id: np_follow_text
+    icon: "mdi:speaker-wireless"
+    entity_category: config
+    mode: text
+    max_length: 255
+    optimistic: true
+    restore_value: true
+    initial_value: "${np_follow_entity}"
+    on_value:
+      - if:
+          condition:
+            lambda: |-
+              if (!id(np_follow_booted))
+                return false;              // the restore at boot, not a change
+              std::string e = x;
+              const size_t b = e.find_first_not_of(" \t\r\n");
+              e = (b == std::string::npos) ? "" : e.substr(b, e.find_last_not_of(" \t\r\n") - b + 1);
+              return e != id(np_follow);
+          then:
+            - logger.log:
+                format: "now playing follow entity changed to '%s', rebooting to resubscribe"
+                args: ['x.c_str()']
+                level: WARN
+            - delay: 2s
+            - lambda: 'App.safe_reboot();'
+
+image:
+  - platform: online_image
+    id: np_ha_art
+    url: "${np_ha_base_url}/"
+    format: JPEG
+    type: RGB565
+    resize: ${albumsize}
+    update_interval: never
+    on_download_finished:
+      - lambda: 'id(np_ha_art_valid) = true;'
+      - component.update: main_display
+    on_error:
+      - logger.log: "Follow-mode artwork download failed"
+      - lambda: 'id(np_ha_art_valid) = false;'
+      - component.update: main_display
+
 globals:
+  # follow mode: the HA media_player mirrored (fixed at boot), empty = Sendspin
+  - id: np_follow
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: np_follow_booted
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: np_ha_state
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: np_ha_title
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: np_ha_artist
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: np_ha_picture
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: np_ha_art_valid
+    type: bool
+    restore_value: false
+    initial_value: 'false'
   - id: media_playing
     type: bool
     restore_value: false
@@ -164,20 +297,31 @@ interval:
   - interval: 500ms
     then:
       - lambda: |-
-          const std::string title = id(sendspin_title).has_state() ? id(sendspin_title).state : "";
-          const std::string artist = id(sendspin_artist).has_state() ? id(sendspin_artist).state : "";
+          const bool follow = !id(np_follow).empty();
+          std::string title, artist;
+          bool playing;
+          if (follow) {
+            // follow mode: the mirrored HA media_player
+            title = id(np_ha_title) == "None" ? "" : id(np_ha_title);
+            artist = id(np_ha_artist) == "None" ? "" : id(np_ha_artist);
+            playing = (id(np_ha_state) == "playing");
+          } else {
+          title = id(sendspin_title).has_state() ? id(sendspin_title).state : "";
+          artist = id(sendspin_artist).has_state() ? id(sendspin_artist).state : "";
           // Sendspin's own player state: the ball is a muted member of the MA
           // group, so PLAYING here means the group is playing and we have the
           // group's metadata/artwork.
-          const bool playing =
+          playing =
               id(sendspin_group_media_player).state ==
               media_player::MEDIA_PLAYER_STATE_PLAYING;
+          }
 
           // --- artwork freshness -------------------------------------------
           // Sendspin only pushes an image when the server has one, so with no art
           // the previous bitmap stays valid. When the metadata changes for a new
           // track, drop artwork older than that change so the placeholder shows
           // (a fresh image arriving afterwards sets the flag again by itself).
+          // (Sendspin only; follow mode keeps the last artwork, see the header)
           const bool art_valid = id(sendspin_album_art_valid);
           if (art_valid && !id(np_art_valid_prev))
             id(np_art_at_ms) = millis();
@@ -185,7 +329,7 @@ interval:
 
           const bool title_changed = (title != id(np_title));
           const bool artist_changed = (artist != id(np_artist));
-          if ((title_changed || artist_changed) && art_valid &&
+          if (!follow && (title_changed || artist_changed) && art_valid &&
               (int32_t) (id(np_art_at_ms) - millis()) < -1500) {
             id(sendspin_album_art_valid) = false;
             id(np_art_at_ms) = 0;
@@ -251,16 +395,22 @@ interval:
   - interval: 5s
     then:
       - lambda: |-
+          const bool follow = !id(np_follow).empty();
           char b[220];
           snprintf(b, sizeof(b), "%s | title:%s | artist:%s | art:%s | phase:%d | grp:%s ducked:%d",
                    id(media_playing) ? "playing" : "idle", id(np_title).c_str(),
                    id(np_artist).c_str(),
-                   id(sendspin_album_art_valid) ? "yes" : "no",
+                   (follow ? id(np_ha_art_valid) : id(sendspin_album_art_valid)) ? "yes" : "no",
                    (int) id(sendspin_group_media_player).state,
                    id(ball_mute_playback).state ? "on" : "off",
                    id(np_media_ducked) ? 1 : 0);
           id(np_status).publish_state(b);
-          id(np_source).publish_state(id(media_playing) ? "sendspin" : "(nothing playing)");
+          if (follow) {
+            std::string src = "follow " + id(np_follow) + " (" + id(np_ha_state) + ")";
+            id(np_source).publish_state(src);
+          } else {
+            id(np_source).publish_state(id(media_playing) ? "sendspin" : "(nothing playing)");
+          }
 
   # marquee: only moves while the page is visible and the line is too wide
   - interval: 150ms
@@ -296,24 +446,52 @@ script:
   # Transport goes through the Sendspin controller: it speaks to Music Assistant
   # directly, so it works even when HA's media_player entity is a group member
   # that MA refuses or redirects commands for.
+  # In follow mode they call the HA media_player actions on the followed entity.
   - id: media_prev
     then:
-      - media_player.previous: sendspin_group_media_player
-  - id: media_next
-    then:
-      - media_player.next: sendspin_group_media_player
-  - id: media_toggle
-    then:
-      # explicit play/pause rather than toggle: while idle (or when the ball is not
-      # in the group yet) toggle can be a no-op, and we want "play" to resume the
-      # last queue item.
       - if:
           condition:
-            lambda: return id(media_playing);
+            lambda: 'return !id(np_follow).empty();'
           then:
-            - media_player.pause: sendspin_group_media_player
+            - homeassistant.action:
+                action: media_player.media_previous_track
+                data:
+                  entity_id: !lambda 'return id(np_follow);'
           else:
-            - media_player.play: sendspin_group_media_player
+            - media_player.previous: sendspin_group_media_player
+  - id: media_next
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(np_follow).empty();'
+          then:
+            - homeassistant.action:
+                action: media_player.media_next_track
+                data:
+                  entity_id: !lambda 'return id(np_follow);'
+          else:
+            - media_player.next: sendspin_group_media_player
+  - id: media_toggle
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(np_follow).empty();'
+          then:
+            - homeassistant.action:
+                action: media_player.media_play_pause
+                data:
+                  entity_id: !lambda 'return id(np_follow);'
+          else:
+            # explicit play/pause rather than toggle: while idle (or when the ball is not
+            # in the group yet) toggle can be a no-op, and we want "play" to resume the
+            # last queue item.
+            - if:
+                condition:
+                  lambda: return id(media_playing);
+                then:
+                  - media_player.pause: sendspin_group_media_player
+                else:
+                  - media_player.play: sendspin_group_media_player
 
   # Hit-test the controls. Geometry must match display_pages-now_playing.yaml.
   # Zones are thirds of the screen, not the drawn buttons.

@@ -40,7 +40,8 @@ binary_sensor:
     pin:
       ignore_strapping_warning: true
     on_multi_click:
-      # Double click => Next track (only when PLAYING)
+      # Double click => Next track (only when PLAYING; in follow mode: when the
+      # followed player plays)
       - timing:
           - ON for at most 350ms
           - OFF for at most 350ms
@@ -50,9 +51,10 @@ binary_sensor:
           - if:
               condition:
                 lambda: |-
-                  return id(voice_assistant_phase) == ${voice_assist_playing_phase_id};
+                  return id(voice_assistant_phase) == ${voice_assist_playing_phase_id} ||
+                         (!id(np_follow).empty() && id(media_playing));
               then:
-                - media_player.next: sendspin_group_media_player
+                - script.execute: media_next
 
       # Triple click => Previous track (only when PLAYING)
       - timing:
@@ -66,9 +68,10 @@ binary_sensor:
           - if:
               condition:
                 lambda: |-
-                  return id(voice_assistant_phase) == ${voice_assist_playing_phase_id};
+                  return id(voice_assistant_phase) == ${voice_assist_playing_phase_id} ||
+                         (!id(np_follow).empty() && id(media_playing));
               then:
-                - media_player.previous: sendspin_group_media_player
+                - script.execute: media_prev
 
       # Hold => phase-aware action (idle vs playing)
       - timing:
@@ -614,13 +617,14 @@ script:
     then:
       - media_player.volume_down: external_media_player
 
+  # through now_playing.yaml's scripts, which pick Sendspin or the followed player
   - id: swipe_playing_left_action
     then:
-      - media_player.next: sendspin_group_media_player
+      - script.execute: media_next
 
   - id: swipe_playing_right_action
     then:
-      - media_player.previous: sendspin_group_media_player
+      - script.execute: media_prev
 
   - id: tap_playing_hold_action
     then:
