@@ -402,6 +402,9 @@ voice_assistant:
   noise_suppression_level: 2
   auto_gain: 31dBFS
   volume_multiplier: 2.0
+  wake_word_audio:
+    buffer_duration: 3000ms
+    timeout: 2s
 
   on_listening:
     - script.execute: reset_screensaver

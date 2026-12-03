@@ -12,10 +12,10 @@ The YAML files in `Devices/<device_name>/` are demo configurations and may be ou
 Use these links for the versions updated with more functionality and are still being developed on:
 
 **[Modular](https://github.com/RealDeco/xiaozhi-esphome/tree/main/devices/Under_Development/Modular)**  
-For ESPHome 2026.4.0+
+For ESPHome 2026.12.0+
 
 **[Modular with Sendspin](https://github.com/RealDeco/xiaozhi-esphome/tree/main/devices/Under_Development/Modular/SENDSPIN)**  
-For ESPHome 2026.9.0+
+For ESPHome 2026.12.0+
 
 
 <img width="400" src="https://github.com/user-attachments/assets/c26e9291-bd02-4570-8e08-0bee412e07c3" />

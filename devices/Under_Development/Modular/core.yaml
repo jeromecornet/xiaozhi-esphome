@@ -36,7 +36,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.7.0
+  min_version: 2026.12.0
   name_add_mac_suffix: false
   on_boot:
     priority: 600
@@ -450,6 +450,9 @@ voice_assistant:
   noise_suppression_level: 2
   auto_gain: 31dBFS
   volume_multiplier: 2.0
+  wake_word_audio:
+    buffer_duration: 3000ms
+    timeout: 2s
 
   on_listening:
     - script.execute: reset_screensaver
