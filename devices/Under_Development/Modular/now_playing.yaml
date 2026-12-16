@@ -220,7 +220,10 @@ text_sensor:
       char b[64];
       snprintf(b, sizeof(b), "v=%d ready=%d dismissed=%d", id(v_view),
                id(media_ready) ? 1 : 0, id(media_dismissed) ? 1 : 0);
-      // polled every second, but only publish (API message + log line) on change
+      // debug sensor: silent unless Debug Mode is on; polled every second, but
+      // only published (API message + log line) on change
+      if (!id(debug_mode).state)
+        return {};
       if (id(np_view).has_state() && id(np_view).state == b)
         return {};
       return std::string(b);
@@ -238,6 +241,17 @@ text_sensor:
     update_interval: never
 
 switch:
+  # Master switch for the ball's diagnostic chatter: the Page View / Now Playing
+  # Mirror / Now Playing Source debug sensors only publish (and so only hit the API
+  # and the log) while this is on. Off by default; the choice survives reboots.
+  - platform: template
+    name: "Debug Mode"
+    id: debug_mode
+    icon: "mdi:bug-outline"
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
   # The ball is a display: while it is playing anything (i.e. it is a member of a
   # Music Assistant group) its own audio path is muted. Turn this off when you
   # want to use the ball as a speaker instead.
@@ -407,7 +421,10 @@ interval:
                    (int) id(sendspin_group_media_player).state,
                    id(ball_mute_playback).state ? "on" : "off",
                    id(np_media_ducked) ? 1 : 0);
-          // evaluated every 5 s, but only publish (API message + log line) on change
+          // debug sensors: silent unless Debug Mode is on; evaluated every 5 s, but
+          // only published (API message + log line) on change
+          if (!id(debug_mode).state)
+            return;
           if (!id(np_status).has_state() || id(np_status).state != b)
             id(np_status).publish_state(b);
           std::string src = follow ? "follow " + id(np_follow) + " (" + id(np_ha_state) + ")"
