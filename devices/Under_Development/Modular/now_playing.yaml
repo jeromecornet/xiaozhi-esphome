@@ -220,6 +220,9 @@ text_sensor:
       char b[64];
       snprintf(b, sizeof(b), "v=%d ready=%d dismissed=%d", id(v_view),
                id(media_ready) ? 1 : 0, id(media_dismissed) ? 1 : 0);
+      // polled every second, but only publish (API message + log line) on change
+      if (id(np_view).has_state() && id(np_view).state == b)
+        return {};
       return std::string(b);
 
   - platform: template
@@ -404,13 +407,13 @@ interval:
                    (int) id(sendspin_group_media_player).state,
                    id(ball_mute_playback).state ? "on" : "off",
                    id(np_media_ducked) ? 1 : 0);
-          id(np_status).publish_state(b);
-          if (follow) {
-            std::string src = "follow " + id(np_follow) + " (" + id(np_ha_state) + ")";
+          // evaluated every 5 s, but only publish (API message + log line) on change
+          if (!id(np_status).has_state() || id(np_status).state != b)
+            id(np_status).publish_state(b);
+          std::string src = follow ? "follow " + id(np_follow) + " (" + id(np_ha_state) + ")"
+                                   : std::string(id(media_playing) ? "sendspin" : "(nothing playing)");
+          if (!id(np_source).has_state() || id(np_source).state != src)
             id(np_source).publish_state(src);
-          } else {
-            id(np_source).publish_state(id(media_playing) ? "sendspin" : "(nothing playing)");
-          }
 
   # marquee: only moves while the page is visible and the line is too wide
   - interval: 150ms
