@@ -1038,38 +1038,54 @@ script:
     mode: restart
     then:
       - delay: 300ms
+      # The mic can be restarted behind our back (micro_wake_word / the VA's own IDLE branch /
+      # start_wake_word from a media-player idle), which locks the reply speaker out again.
+      # A single stop_capture was not enough (2026-12-16 12:10: forced once, bus still busy
+      # 600 ms later and for good), so keep it off for the whole reply: for a 2.5 s grace
+      # (on_announcement fires a few ms before the player reports ANNOUNCING), then while the
+      # player announces or the speaker plays, at most 30 s.
+      - lambda: |-
+          id(mic_release_grace_ms) = millis() + 2500;
+          id(mic_release_hard_ms) = millis() + 30000;
+          id(mic_release_stops) = 0;
+      - while:
+          condition:
+            and:
+              - lambda: return (int32_t)(id(mic_release_hard_ms) - millis()) > 0;
+              - or:
+                  - lambda: return (int32_t)(id(mic_release_grace_ms) - millis()) > 0;
+                  - media_player.is_announcing:
+                      id: tts_media_player
+                  - speaker.is_playing:
+                      id: box_speaker
+          then:
+            - if:
+                condition:
+                  microphone.is_capturing:
+                then:
+                  - lambda: id(mic_release_stops)++;
+                  # first five only: this runs every 150 ms if something keeps restarting the mic
+                  - if:
+                      condition:
+                        lambda: return id(mic_release_stops) <= 5;
+                      then:
+                        - logger.log:
+                            level: WARN
+                            tag: "mic"
+                            format: "reply: mic holds the I2S bus, stopping it (#%d, mww=%d va=%d)"
+                            args: ['(int) id(mic_release_stops)', '(int) id(mww).is_running()', '(int) id(va).is_running()']
+                  - microphone.stop_capture: box_mic
+            - delay: 150ms
       - if:
           condition:
-            microphone.is_capturing:
+            lambda: return id(mic_release_stops) > 0;
           then:
-            - logger.log:
-                level: WARN
-                tag: "mic"
-                format: "mic still holds the I2S bus during the reply, releasing it"
-            - microphone.stop_capture: box_mic
-            # on_announcement fires a few ms before the player reports ANNOUNCING (see
-            # on_end below), so without this the "reply over" test below is true at once,
-            # the mic restarts straight away and the reply speaker is locked out again.
-            - wait_until:
-                condition:
-                  media_player.is_announcing:
-                    id: tts_media_player
-                timeout: 2s
-            - wait_until:
-                condition:
-                  and:
-                    - not:
-                        media_player.is_announcing:
-                          id: tts_media_player
-                    - not:
-                        speaker.is_playing:
-                          id: box_speaker
-                timeout: 30s
             - microphone.capture: box_mic
             - logger.log:
                 level: WARN
                 tag: "mic"
-                format: "reply over, mic restarted"
+                format: "reply over, mic restarted (%d forced stops)"
+                args: ['(int) id(mic_release_stops)']
 
   - id: stop_wake_word
     then:
@@ -1478,6 +1494,21 @@ select:
                         - script.execute: start_wake_word
 
 globals:
+  - id: mic_release_grace_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+
+  - id: mic_release_hard_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+
+  - id: mic_release_stops
+    type: int
+    restore_value: false
+    initial_value: "0"
+
   - id: init_in_progress
     type: bool
     restore_value: false
