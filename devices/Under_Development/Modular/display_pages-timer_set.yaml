@@ -6,7 +6,7 @@
 #
 #   +----------------------------------+
 #   |            SET TIMER             |   label (accent)
-#   |            STEP 10s              |   current increment for 10° of drag
+#   |            STEP 10s              |   step for 10° of drag (follows the speed)
 #   |                                  |
 #   |            12:34                 |   DSEG7 digits, largest that fits
 #   |                                  |

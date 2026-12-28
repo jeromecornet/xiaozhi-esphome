@@ -229,6 +229,23 @@ globals:
     type: float
     restore_value: false
     initial_value: '0'
+  # drag speed, measured over windows of at least 100 ms (picks the step size)
+  - id: rg_win_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+  - id: rg_win_deg
+    type: float
+    restore_value: false
+    initial_value: '0.0f'
+  - id: rg_speed               # smoothed, degrees per second
+    type: float
+    restore_value: false
+    initial_value: '0.0f'
+  - id: rg_gear                # 0 = slow (fine), 1 = medium, 2 = fast
+    type: int
+    restore_value: false
+    initial_value: '0'
   - id: rg_moved_deg           # total |movement| of the gesture
     type: float
     restore_value: false
@@ -670,6 +687,10 @@ script:
           id(rg_deg)       = 0.0f;
           id(rg_moved_deg) = 0.0f;
           id(rg_consumed)  = false;
+          id(rg_win_ms)    = millis();
+          id(rg_win_deg)   = 0.0f;
+          id(rg_speed)     = 0.0f;   // every drag starts in the fine gear
+          id(rg_gear)      = 0;
           // keep editing the pending value inside the 2 s window
           if (id(lt_state) != 1)
             id(lt_pending_s) = 0;
@@ -700,23 +721,48 @@ script:
           id(rg_deg) += d;
           id(rg_moved_deg) += fabsf(d);
 
-          // one increment per 10 deg; clockwise (positive) adds, ccw subtracts
+          // The step follows the finger speed, not the duration already set: a slow
+          // drag is always precise, a fast one covers ground.
+          id(rg_win_deg) += d;
+          const uint32_t now = millis();
+          const uint32_t dt = now - id(rg_win_ms);
+          if (dt >= 100) {
+            const float v = fabsf(id(rg_win_deg)) * 1000.0f / (float) dt;
+            id(rg_speed) = 0.5f * id(rg_speed) + 0.5f * v;
+            id(rg_win_ms) = now;
+            id(rg_win_deg) = 0.0f;
+            // up at 70 / 220 deg/s, back down at 50 / 170, so it does not flicker
+            const float sp = id(rg_speed);
+            int g = id(rg_gear);
+            if (sp >= 220.0f) g = 2;
+            else if (sp >= 70.0f && g < 1) g = 1;
+            if (g == 2 && sp < 170.0f) g = 1;
+            if (g == 1 && sp < 50.0f) g = 0;
+            id(rg_gear) = g;
+          }
+
+          // one step per 10 deg; clockwise (positive) adds, ccw subtracts
           bool changed = false;
           while (fabsf(id(rg_deg)) >= 10.0f) {
-            const int dir = (id(rg_deg) > 0.0f) ? 1 : -1;
-            {
-              const uint32_t cv = id(lt_pending_s);
-              id(lt_step_s) = (cv <    30) ?   1 :
-                              (cv <   300) ?  10 :
-                              (cv <  1800) ?  30 :
-                              (cv < 10800) ?  60 :
-                              (cv < 43200) ? 300 : 600;
-            }
-            long v = (long) id(lt_pending_s) + (long) dir * (long) id(lt_step_s);
-            if (v < 0) v = 0;
+            const bool up = id(rg_deg) > 0.0f;
+            uint32_t v = id(lt_pending_s);
+            // slow: 1 s below 1 min, 5 s below 10 min, 15 s above;
+            // medium: 15 s below 10 min, 30 s above; fast: 1 min
+            // (going down, a boundary belongs to the range below it)
+            const uint32_t at = (up || v == 0) ? v : v - 1;
+            const uint32_t step =
+                (id(rg_gear) == 2) ? 60 :
+                (id(rg_gear) == 1) ? (at < 600 ? 15 : 30) :
+                                     (at < 60 ? 1 : at < 600 ? 5 : 15);
+            id(lt_step_s) = step;
+            // land on multiples of the step, so coarse steps give round times
+            if (up)
+              v = (v / step + 1) * step;
+            else
+              v = (v == 0) ? 0 : ((v - 1) / step) * step;
             if (v > 86400) v = 86400;
-            id(lt_pending_s) = (uint32_t) v;
-            id(rg_deg) -= (float) dir * 10.0f;
+            id(lt_pending_s) = v;
+            id(rg_deg) -= up ? 10.0f : -10.0f;
             changed = true;
           }
 
@@ -737,31 +783,14 @@ script:
             return;
           }
           id(rg_consumed) = true;
-          id(timer_ring_snap_and_commit).execute();
+          id(timer_ring_commit).execute();
 
-  # snap to the active increment, then start the 2 s pending window
-  - id: timer_ring_snap_and_commit
+  # Start the 2 s pending window. No snapping here: every step already lands on a
+  # round value, and rounding to a coarse step would undo a slow, precise finish.
+  - id: timer_ring_commit
     then:
       - lambda: |-
-          {
-            const uint32_t cv = id(lt_pending_s);
-            id(lt_step_s) = (cv <    30) ?   1 :
-                            (cv <   300) ?  10 :
-                            (cv <  1800) ?  30 :
-                            (cv < 10800) ?  60 :
-                            (cv < 43200) ? 300 : 600;
-          }
-          const uint32_t step = id(lt_step_s);
-          uint32_t v = id(lt_pending_s);
-          if (v > 0) {
-            uint32_t snapped = ((v + step / 2) / step) * step;
-            if (snapped == 0)
-              snapped = step;          // never let a gesture cancel silently
-            if (snapped > 86400)
-              snapped = 86400;
-            v = snapped;
-          }
-          id(lt_pending_s) = v;
+          const uint32_t v = id(lt_pending_s);
           if (v == 0) {
             id(lt_state) = 0;
             id(lt_view) = 0;
