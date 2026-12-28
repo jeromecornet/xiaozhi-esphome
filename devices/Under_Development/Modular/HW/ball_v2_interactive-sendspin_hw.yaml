@@ -127,6 +127,33 @@ audio_dac:
     id: es8311_dac
     bits_per_sample: 16bit
     sample_rate: 16000
+    # The default (42DB, the maximum) clips normal speech by up to ~11 dB together with
+    # the x2 volume_multiplier in core. "Mic Gain" below can change it at runtime.
+    mic_gain: 30DB
+
+# Core doubles the audio sent to Home Assistant; at that level it only adds clipping.
+voice_assistant:
+  volume_multiplier: 1.0
+
+esphome:
+  on_boot:
+    - priority: -100   # after the codec's own setup
+      then:
+        - script.execute: apply_mic_gain
+
+select:
+  # Applies at once to the wake word and to the audio sent to Home Assistant.
+  - platform: template
+    id: mic_gain_select
+    name: "Mic Gain"
+    icon: "mdi:microphone-settings"
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_option: "30 dB"
+    options: ["12 dB", "18 dB", "24 dB", "30 dB", "36 dB", "42 dB"]
+    on_value:
+      - script.execute: apply_mic_gain
 
 # --- AUDIO DEVICES ------------------------------------------------------------
 switch:
@@ -621,6 +648,15 @@ script:
                 format: "double tap -> wake word"
                 level: INFO
             - script.execute: pulse_touch_input
+
+  - id: apply_mic_gain
+    then:
+      - lambda: |-
+          // ES8311 register 0x16, ADC gain in 6 dB steps (0 = 0 dB .. 7 = 42 dB)
+          const int db = atoi(id(mic_gain_select).current_option().c_str());
+          if (db < 0 || db > 42) return;
+          if (!id(es8311_dac).write_byte(0x16, (uint8_t) (db / 6)))
+            ESP_LOGW("mic", "setting the mic gain to %d dB failed", db);
 
   # Leave the assistant: stop listening, thinking or talking, silence a ringing timer,
   # show the clock and wait for the wake word. Used by a swipe and by the double tap.
