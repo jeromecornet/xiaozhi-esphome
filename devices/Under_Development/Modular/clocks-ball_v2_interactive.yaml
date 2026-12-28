@@ -349,6 +349,15 @@ button:
           }
           id(timer_ring_end).execute();
 
+  # Same as swiping the assistant away
+  - platform: template
+    name: "Dismiss Assistant"
+    id: va_dismiss_btn
+    icon: "mdi:close-circle-outline"
+    entity_category: diagnostic
+    on_press:
+      - script.execute: va_dismiss
+
   # Preset actions (also reachable from HA, and used to test the wiring)
   - platform: template
     name: "Preset: News"

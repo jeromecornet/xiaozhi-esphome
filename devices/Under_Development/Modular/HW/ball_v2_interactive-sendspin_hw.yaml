@@ -539,8 +539,7 @@ touchscreen:
             //
             //   now playing : up -> presets, down -> clock, left/right -> track
             //   anything else: up/down -> v_up/v_down, left/right -> timer views
-            //
-            // Only an active voice session suppresses UI navigation.
+            //   assistant (Shaun) : any direction dismisses it, back to the clock
             if (id(swipe_local).state) {
               const DisplayPage *page = id(main_display).get_active_page();
               const bool on_media = (page == id(now_playing_page));
@@ -563,7 +562,13 @@ touchscreen:
                 else if (is_right) id(swipe_playing_right_action).execute();
                 return;
               }
-              if (!va_busy) {
+              // Any swipe on an assistant page ends the session (or a ringing timer).
+              const bool on_assistant = page == id(listening_page) || page == id(thinking_page) ||
+                                        page == id(replying_page) || page == id(error_page) ||
+                                        page == id(idle_page) || page == id(timer_finished_page);
+              if (va_busy || on_assistant) {
+                id(va_dismiss).execute();
+              } else {
                 if (is_up)         id(v_up).execute();
                 else if (is_down)  id(v_down).execute();
                 else if (is_left)  id(swipe_left_action).execute();
@@ -607,16 +612,7 @@ script:
             - logger.log:
                 format: "double tap -> stop listening"
                 level: INFO
-            - voice_assistant.stop:
-            - delay: 300ms
-            - script.execute: set_idle_or_mute_phase
-            - script.execute: start_wake_word
-            - lambda: |-
-                id(show_clock) = true;
-                id(lt_view) = 0;
-                id(v_view) = 0;
-                id(main_display).show_page(simple_clock);
-                id(main_display).update();
+            - script.execute: va_dismiss
       - if:
           condition:
             lambda: return id(tap_action) == 3;
@@ -625,6 +621,57 @@ script:
                 format: "double tap -> wake word"
                 level: INFO
             - script.execute: pulse_touch_input
+
+  # Leave the assistant: stop listening, thinking or talking, silence a ringing timer,
+  # show the clock and wait for the wake word. Used by a swipe and by the double tap.
+  - id: va_dismiss
+    mode: restart
+    then:
+      - switch.turn_off: timer_ringing
+      - voice_assistant.stop:
+      - script.execute: va_dismiss_show_clock
+      # Home Assistant confirms the stop a moment later; an answer already on its way
+      # could bring the assistant page back, so clean up once the session is over.
+      - wait_until:
+          condition:
+            not:
+              voice_assistant.is_running:
+          timeout: 3s
+      - delay: 300ms
+      # still running = a new session was started in the meantime: leave it alone
+      - if:
+          condition:
+            not:
+              voice_assistant.is_running:
+          then:
+            - if:
+                condition:
+                  media_player.is_announcing:
+                    id: tts_media_player
+                then:
+                  - media_player.stop:
+                      id: tts_media_player
+                      announcement: true
+            # only if the assistant came back: the user may be on another page by now
+            - if:
+                condition:
+                  lambda: |-
+                    const DisplayPage *page = id(main_display).get_active_page();
+                    return page == id(listening_page) || page == id(thinking_page) ||
+                           page == id(replying_page) || page == id(error_page) || page == id(idle_page);
+                then:
+                  - script.execute: va_dismiss_show_clock
+            - script.execute: start_wake_word
+
+  - id: va_dismiss_show_clock
+    then:
+      - script.execute: set_idle_or_mute_phase
+      - lambda: |-
+          id(show_clock) = true;
+          id(lt_view) = 0;
+          id(v_view) = 0;
+          id(main_display).show_page(simple_clock);
+          id(main_display).update();
 
   - id: swipe_playing_up_action
     then:
