@@ -7,6 +7,9 @@
 #   3. dead stubs removed (external_media_player.on_pause, tap_playing_toggle_action)
 #   4. touch long-press no longer requires "Handle swipes on device" to be on
 
+substitutions:
+  i2s_full_duplex: "true"
+
 # --- CLOCKS & BUTTONS PACKAGE -------------------------------------------------
 packages:
   # variant-local copy of clocks-standard.yaml: adds the "Simple" clock style
@@ -105,8 +108,15 @@ spi:
     clk_pin: GPIO4
     mosi_pin: GPIO2
 
+# The ES8311 has its ADC and DAC on one set of clocks, so mic and speaker can run at
+# the same time. Without full_duplex they take turns on the bus: a mic that starts while
+# a sound is starting keeps the bus, the speaker loops on "Parent bus is busy" and the
+# player never plays again until a reboot (timer, announcements, music all silent).
+# Both sides must use the same rate, and the wake word / assistant need 16 kHz, so the
+# speaker runs at 16 kHz too and the resamplers below convert everything to that.
 i2s_audio:
   - id: i2s_audio_bus
+    full_duplex: true
     i2s_lrclk_pin: GPIO45
     i2s_bclk_pin: GPIO9
     i2s_mclk_pin: GPIO16
@@ -145,8 +155,9 @@ speaker:
     i2s_dout_pin: GPIO8
     dac_type: external
     audio_dac: es8311_dac
-    sample_rate: 48000
-    channel: mono
+    sample_rate: 16000      # must match box_mic (full_duplex)
+    bits_per_sample: 16bit  # must match box_mic (full_duplex)
+    channel: stereo         # must match the mixer's num_channels (full_duplex)
 
   - platform: mixer
     id: mixing_speaker
@@ -161,19 +172,19 @@ speaker:
   - platform: resampler
     id: announcement_resampling_speaker
     output_speaker: announcement_mixing_input
-    sample_rate: 48000
+    sample_rate: 16000
     bits_per_sample: 16
 
   - platform: resampler
     id: media_resampling_speaker
     output_speaker: media_mixing_input
-    sample_rate: 48000
+    sample_rate: 16000
 
   # VA replies (TTS) via platform: speaker media player
   - platform: resampler
     id: tts_resampling_speaker
     output_speaker: tts_mixing_input
-    sample_rate: 48000
+    sample_rate: 16000
     bits_per_sample: 16
 
 sendspin:
@@ -228,7 +239,7 @@ media_player:
       speaker: tts_resampling_speaker
       format: FLAC
       num_channels: 1
-      sample_rate: 48000
+      sample_rate: 16000
 
   - platform: speaker_source
     id: external_media_player
@@ -237,7 +248,7 @@ media_player:
     announcement_pipeline:
       format: FLAC
       num_channels: 1
-      sample_rate: 48000
+      sample_rate: 16000
       speaker: announcement_resampling_speaker
       sources:
         - audio_file_announcement_source
@@ -271,7 +282,10 @@ media_player:
       - script.stop: mp_idle_debounce
       - if:
           condition:
-            - microphone.is_capturing:
+            # is_capturing is false while the mic is still starting: check the wake word too
+            or:
+              - microphone.is_capturing:
+              - micro_wake_word.is_running:
           then:
             - script.execute: stop_wake_word
             - if:
@@ -297,7 +311,10 @@ media_player:
       - script.stop: mp_idle_debounce
       - if:
           condition:
-            - microphone.is_capturing:
+            # is_capturing is false while the mic is still starting: check the wake word too
+            or:
+              - microphone.is_capturing:
+              - micro_wake_word.is_running:
           then:
             - script.execute: stop_wake_word
             - if:
@@ -651,6 +668,45 @@ script:
             - script.execute: draw_display
 
 interval:
+  # Wake word supervisor: listen whenever nothing audible is playing. It looks at the
+  # actual state twice a second, so a start/stop lost by the event handlers (e.g. a start
+  # request while the wake word is still stopping) heals by itself.
+  # Music that this ball plays muted ("Mute Ball Playback") is not audible, so it does
+  # not turn the wake word off.
+  - interval: 500ms
+    then:
+      - lambda: |-
+          static uint32_t off_since = 0;
+          if (id(wake_word_engine_location).current_option() != "On device" || id(init_in_progress) ||
+              id(voice_assistant_phase) == ${voice_assist_not_ready_phase_id}) {
+            off_since = 0;
+            return;
+          }
+          const auto ext = id(external_media_player).state;
+          const bool audible =
+              id(timer_ringing).state ||
+              ext == media_player::MEDIA_PLAYER_STATE_ANNOUNCING ||
+              id(tts_media_player).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING ||
+              (ext == media_player::MEDIA_PLAYER_STATE_PLAYING && !id(np_media_ducked));
+          if (audible) {
+            off_since = 0;
+            if (id(mww).is_running())
+              id(stop_wake_word).execute();
+            return;
+          }
+          if (id(mww).is_running() || id(va).is_running()) {
+            off_since = 0;
+            return;
+          }
+          const uint32_t now = millis();
+          if (off_since == 0) {
+            off_since = now | 1;
+          } else if (now - off_since > 4000) {  // later than mp_idle_debounce (3 s), which normally does it
+            off_since = 0;
+            ESP_LOGW("mic", "wake word was off with nothing playing -> restarted");
+            id(start_wake_word).execute();
+          }
+
   - interval: 100ms
     then:
       - lambda: |-
