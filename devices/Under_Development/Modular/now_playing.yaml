@@ -217,9 +217,17 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 1s
     lambda: |-
-      char b[64];
-      snprintf(b, sizeof(b), "v=%d ready=%d dismissed=%d", id(v_view),
-               id(media_ready) ? 1 : 0, id(media_dismissed) ? 1 : 0);
+      char b[80];
+      const auto *page = id(main_display).get_active_page();
+      const char *name = page == id(idle_page)           ? "idle"
+                         : page == id(simple_clock)      ? "clock"
+                         : page == id(timer_status_page) ? "timer"
+                         : page == id(timer_set_page)    ? "timer_set"
+                         : page == id(timer_finished_page) ? "timer_finished"
+                         : page == id(now_playing_page)  ? "now_playing"
+                                                         : "other";
+      snprintf(b, sizeof(b), "v=%d ready=%d dismissed=%d page=%s", id(v_view),
+               id(media_ready) ? 1 : 0, id(media_dismissed) ? 1 : 0, name);
       // debug sensor: silent unless Debug Mode is on; polled every second, but
       // only published (API message + log line) on change
       if (!id(debug_mode).state)

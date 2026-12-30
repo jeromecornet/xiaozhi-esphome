@@ -9,6 +9,8 @@
 
 substitutions:
   i2s_full_duplex: "true"
+  # timers have their own page here (display_pages-timer_status.yaml)
+  hourglass_timer: "false"
 
 # --- CLOCKS & BUTTONS PACKAGE -------------------------------------------------
 packages:

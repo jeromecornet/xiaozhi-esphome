@@ -1074,7 +1074,12 @@ interval:
           // keep working through Assist), but appear in the local list so the
           // UI is the same as for ring-set timers. Rebuilt from HA every tick,
           // which also drops entries HA finished or cancelled.
+          const int n_before = (int) id(lt_end_ms).size();
+          static std::vector<std::string> ha_ids;   // HA timers of the last tick
+          static std::string open_id;               // new HA timer, page not opened yet
+          int first_ha = 0;                         // table index of the first HA timer
           {
+            std::vector<std::string> ids;
             for (size_t i = 0; i < id(lt_mirror).size();) {
               if (id(lt_mirror)[i]) {
                 id(lt_end_ms).erase(id(lt_end_ms).begin() + i);
@@ -1084,19 +1089,22 @@ interval:
                 ++i;
               }
             }
+            first_ha = (int) id(lt_end_ms).size();
             for (const auto &t : id(va).get_timers()) {
               if (!t.is_active)
                 continue;
-              const uint32_t secs = (t.seconds_left > 0) ? t.seconds_left
-                                                        : t.total_seconds;
-              if (secs == 0)
-                continue;
               if (id(lt_end_ms).size() >= 4)
                 break;
-              id(lt_end_ms).push_back(millis() + secs * 1000);
-              id(lt_total_s).push_back(t.total_seconds > 0 ? t.total_seconds : secs);
+              // at 0 s left, hold the entry until HA reports the timer finished
+              id(lt_end_ms).push_back(
+                  millis() + (t.seconds_left > 0 ? t.seconds_left * 1000 : 1));
+              id(lt_total_s).push_back(std::max(t.total_seconds, (uint32_t) 1));
               id(lt_mirror).push_back(1);
+              ids.push_back(t.id);
+              if (std::find(ha_ids.begin(), ha_ids.end(), t.id) == ha_ids.end())
+                open_id = t.id;
             }
+            ha_ids = ids;
           }
 
           // countdown: drop expired timers
@@ -1124,6 +1132,24 @@ interval:
             return;
           }
 
+          // HA timers come and go on their own: keep the view on what it showed
+          const int n = (int) ends.size();
+          if (id(lt_view) != 0 && n != n_before) {
+            if (id(lt_view) == n_before + 1) {
+              id(lt_view) = n + 1;                  // stay on the set page
+            } else if (n < n_before) {
+              id(lt_confirm) = false;               // it may be about the ended timer
+              id(lt_view) = id(timer_ringing).state ? 0 : std::min(id(lt_view), n);
+              if (!id(timer_ringing).state &&
+                  id(main_display).get_active_page() == id(timer_status_page))
+                id(timer_view_show).execute();
+            }
+          }
+          if (id(lt_view) > n + 1) {
+            id(lt_view) = 0;
+            id(timer_view_show).execute();
+          }
+
           uint32_t soonest = 0;
           for (const auto &end : ends) {
             const int32_t left = (int32_t) (end - now);
@@ -1136,14 +1162,36 @@ interval:
             id(main_display).update();
           }
 
-          if (id(lt_view) > (int) ends.size() + 1) {
-            id(lt_view) = 0;
-            id(timer_view_show).execute();
+          const bool screen_free =
+              id(lt_state) == 0 && !id(rg_active) && !id(timer_ringing).state &&
+              !id(va).is_running() &&
+              (id(voice_assistant_phase) == ${voice_assist_idle_phase_id} ||
+               id(voice_assistant_phase) == ${voice_assist_muted_phase_id});
+
+          // a new HA timer opens its own page, like a ring-set one (after the
+          // assistant's reply when it was set by voice)
+          if (!open_id.empty()) {
+            const auto it_id = std::find(ha_ids.begin(), ha_ids.end(), open_id);
+            if (it_id == ha_ids.end()) {
+              open_id.clear();
+            } else if (screen_free) {
+              open_id.clear();
+              if (id(v_view) == 1)
+                id(media_dismissed) = true;         // else now playing comes right back
+              id(lt_view) = first_ha + (int) (it_id - ha_ids.begin()) + 1;
+              id(timer_view_show).execute();
+            }
           }
 
+          // core falls back to its idle page (e.g. after a voice reply) while a
+          // timer page is selected: put that page back
+          if (screen_free && n > 0 && id(v_view) == 0 && id(lt_view) != 0 &&
+              id(main_display).get_active_page() == id(idle_page))
+            id(timer_view_show).execute();
+
           // core clears show_clock whenever a timer is active, which drops the
-          // clock page and lets its hourglass widget take over; while we own the
-          // timer we want our clock (with the N timers indicator) instead.
+          // clock page; while we own the timer we want our clock (with the
+          // N timers indicator) instead.
           if (id(v_view) == 0 && id(lt_view) == 0 && id(lt_state) == 0 &&
               !ends.empty() && !id(timer_ringing).state && !id(show_clock) &&
               !id(va).is_running() &&
